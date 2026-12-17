@@ -10,16 +10,11 @@ fnox = "v1.51.0"
 gitleaks = "8.30.1"
 typos = "1.53.0"
 zizmor = "1.33.1"
-# jactionlint は PATH の shellcheck で run: を検査するため、ローカルと CI で揃えて pin する
+# jactionlint は PATH の shellcheck で run: を検査するため、ローカルと CI で揃えて pin する。shellcheck hook も使う
 shellcheck = "0.12.0"
+hadolint = "2.16.1"
 # claude-sweep の reusable workflow が使う
 gh = "2.106.1"
-
-[env]
-# ローカルだけの値は mise.local.toml で上書きする (.gitignore により追跡されない)。
-# 例:
-# MY_VAR = "value"
-# _.file = ".env"
 
 [tasks.pre-commit]
 description = "全ファイルに pre-commit の hook を実行する (CI の prek job と同じ検査)"
@@ -30,6 +25,61 @@ run = "prek run --all-files --skip no-commit-to-branch"
 [tasks.docs]
 description = "README.md のタスク一覧を mise.toml から生成し直す"
 run = "mise generate task-docs --inject --output README.md"
+
+[tasks.build-image]
+description = "Docker イメージ browser-streamer:latest を build する"
+run = "docker build --platform linux/amd64 -t browser-streamer:latest ."
+
+[tasks.check-image]
+description = "Docker イメージを build し、配信に使うコマンドと H.264 の VAAPI encoder があるかと、送出のスクリプトが設定の不足で止まり、状態の URL が on_air の間に送出を始め、SIGTERM で終わるかを確かめる (CI の image job と同じ)。GPU と配信先は使わず、送出の ffmpeg は GPU が無いので失敗する"
+depends = ["build-image"]
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+docker run --rm --platform linux/amd64 --entrypoint sh browser-streamer:latest -c '
+  for command in chromium Xvfb pipewire wireplumber pipewire-pulse pactl ffmpeg curl jq; do
+    command -v "$command" >/dev/null || { echo "missing: $command" >&2; exit 1; }
+  done
+  ffmpeg -hide_banner -encoders | grep -q h264_vaapi || { echo "missing: h264_vaapi" >&2; exit 1; }
+'
+# 必須の設定が無ければ、何も起動せずに理由を書いて止まる
+if output=$(docker run --rm --platform linux/amd64 --read-only --cap-drop ALL browser-streamer:latest 2>&1); then
+  echo "browser-streamer started without PAGE_URL" >&2
+  exit 1
+fi
+grep -q 'PAGE_URL must be set' <<<"$output" || { echo "$output" >&2; exit 1; }
+# 配信する画面と状態の URL を file:// で渡し、本番と同じ制限で起動して、送出を始めるところまで進むかを見る。
+# stream key はダミーで、GPU が無いので ffmpeg は配信先へつなぐ前に失敗する
+work=$(mktemp -d)
+container=
+trap 'rc=$?; [ -z "$container" ] || { [ "$rc" -eq 0 ] || docker logs "$container" 2>&1 | tail -30; docker rm -f "$container" >/dev/null; }; rm -rf "$work"; exit "$rc"' EXIT
+printf '<html><body>check-image</body></html>' >"$work/page.html"
+printf '{"on_air": true, "title": "check-image"}' >"$work/status.json"
+# コンテナは root でない user で動くので、mktemp -d の 0700 のディレクトリを通れるようにする
+chmod 755 "$work"
+chmod 644 "$work/page.html" "$work/status.json"
+container=$(docker run -d --platform linux/amd64 --read-only --tmpfs /tmp --tmpfs /tmp/.X11-unix:mode=1777 --shm-size 512m \
+  --cap-drop ALL --security-opt no-new-privileges --init -v "$work:/check:ro" \
+  -e PAGE_URL=file:///check/page.html -e STATUS_URL=file:///check/status.json -e TWITCH_STREAM_KEY=live_check_image \
+  browser-streamer:latest)
+# ログは変数に取ってから照合する。pipefail の下で docker logs を grep -q に直接つなぐと、grep が先に終わって docker logs が
+# SIGPIPE で失敗し、一致しても失敗になる
+for _ in $(seq 120); do
+  logs=$(docker logs "$container" 2>&1)
+  if grep -q 'ffmpeg for twitch exited' <<<"$logs"; then
+    break
+  fi
+  sleep 1
+done
+grep -q 'started streaming: check-image' <<<"$logs" || { echo "streaming did not start" >&2; exit 1; }
+grep -q 'ffmpeg for twitch exited' <<<"$logs" || { echo "ffmpeg was not started" >&2; exit 1; }
+# init の process は、script が signal で終わったときも 143 を返すので、script が trap で止まったことをログで見る
+docker stop "$container" >/dev/null
+status=$(docker wait "$container")
+[ "$status" = 143 ] || { echo "browser-streamer exited with $status on SIGTERM" >&2; exit 1; }
+logs=$(docker logs "$container" 2>&1)
+grep -q 'received a signal; stopping' <<<"$logs" || { echo "browser-streamer did not handle SIGTERM" >&2; exit 1; }
+"""
 
 [hooks]
 # CI では git hook を入れない。CI は prek を直接実行し、prek を入れない job では prek install が失敗して警告になる。

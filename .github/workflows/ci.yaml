@@ -32,34 +32,62 @@ jobs:
         with:
           persist-credentials: false
 
-      # org の Actions 許可設定で jdx/mise-action@* を許可している必要がある。
+      # リポジトリの Actions 許可設定で jdx/mise-action@* を許可している必要がある。
       # mise.lock があると --locked で install するので、mise.toml と食い違えばここで失敗する
       - name: Install mise
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           # renovate: depName=jdx/mise
-          version: 2026.12.4
+          version: 2026.12.6
 
       - name: Run prek
         run: mise run pre-commit
 
-  # hook の zizmor・jactionlint は commit を GitHub API に依存させないよう offline で動くので、online の検査はここで行う
-  actions-lint:
-    name: actions-lint
+      # hook は commit を GitHub API に依存させないよう offline で動くので、online の検査 (impostor commit 等) はここで行う。
+      # token はこの step にだけ渡す
+      - name: Run zizmor with online audits
+        run: mise exec -- zizmor --persona auditor --strict-collection .
+        env:
+          ZIZMOR_GITHUB_TOKEN: ${{ github.token }}
+
+      # zizmor と同じく online の検査はここで行う。strict: 照会できなかった action を黙って飛ばさない
+      - name: Run jactionlint with online checks
+        run: mise exec -- jactionlint --strict-exit --online=strict
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  # 配信に使うコマンドと VAAPI の encoder がイメージに入っているかと、送出のスクリプトが起動できるかを、実際に build して確かめる。
+  # intel-media-va-driver-non-free は amd64 にしか無いので、amd64 だけを build する
+  image:
+    name: image
     if: ${{ github.event.action != 'closed' }}
-    permissions:
-      contents: read
-    uses: dope-corp/.github/.github/workflows/reusable-actions-lint.yaml@6da41574f061788e4afb08351a421be93350d3cc # v2.6.1
-    with:
-      # renovate: depName=jdx/mise
-      mise-version: 2026.12.4
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # check-image が使うのは runner の docker だけなので、mise 本体だけを入れ、ツールの導入・キャッシュの復元・
+      # postinstall の hook (git hook の登録) を省く
+      - name: Install mise
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          # renovate: depName=jdx/mise
+          version: 2026.12.6
+          install: false
+          cache: false
+
+      - name: Build and check the image
+        run: mise run --skip-tools check-image
 
   gitleaks:
     name: gitleaks
     if: ${{ github.event.action != 'closed' }}
     permissions:
       contents: read
-    uses: dope-corp/.github/.github/workflows/reusable-gitleaks.yaml@6da41574f061788e4afb08351a421be93350d3cc # v2.6.1
+    uses: msageha/.github/.github/workflows/reusable-gitleaks.yaml@7b4ef414acedce5132c3972ed5aa826192bd0758 # v1.0.1
     with:
       # renovate: depName=jdx/mise
-      mise-version: 2026.12.4
+      mise-version: 2026.12.6

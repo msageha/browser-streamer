@@ -50,12 +50,12 @@ repos:
         files: ^(mise\.toml|README\.md)$
         pass_filenames: false
       - id: dprint-fmt
-        name: Format json/yaml/markdown/toml with dprint
+        name: Format json/yaml/markdown/toml/Dockerfile with dprint
         language: system
         # --allow-no-files: 渡されたファイルがすべて .config/dprint.json の excludes に当たるとき
         # (mise.lock だけの commit 等) に exit 14 (No files found) で失敗しないようにする
         entry: mise exec dprint -- dprint fmt --allow-no-files
-        types_or: [json, yaml, markdown, toml]
+        types_or: [json, yaml, markdown, toml, dockerfile]
       # --strict-exit: error 以外 (warn・info) の所見も失敗にする。
       # --shellcheck: shellcheck が無いときに run: の検査を黙って飛ばさず失敗にする。
       # --no-online: 環境変数で online の検査が有効になっても、commit を GitHub API に依存させない (online の検査は CI で行う)。
@@ -67,6 +67,16 @@ repos:
         files: (^\.github/|(^|/)action\.ya?ml$)
         pass_filenames: false
         include_deleted: true
+      - id: shellcheck
+        name: Lint shell scripts with shellcheck
+        language: system
+        entry: mise exec shellcheck -- shellcheck
+        types: [shell]
+      - id: hadolint
+        name: Lint Dockerfile with hadolint
+        language: system
+        entry: mise exec hadolint -- hadolint
+        types: [dockerfile]
       - id: typos
         name: Check spelling with typos
         language: system

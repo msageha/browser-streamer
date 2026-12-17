@@ -5,14 +5,14 @@ rules:
   # ubuntu-latest は GitHub が新しい image に切り替えるが、job が使うのは mise で pin したツールと git・gh だけで
   # 影響が小さいので、版を固定して更新の PR を毎回レビューする手間をかけない
   mutable-runner-label: off
-  # 使う action だけを並べ、新しい action は明示して足す。org の Actions 許可設定 (README「GitHub リポジトリ設定」) より広げない
+  # 使う action だけを並べ、新しい action は明示して足す。リポジトリの Actions 許可設定より広げない
   forbidden-uses:
     allow:
       - actions/checkout
       - jdx/mise-action
       - anthropics/claude-code-action
-      # dope-corp/.github の reusable workflow。リポジトリ名だけのパターンでは reusable workflow に一致しない
-      - dope-corp/.github/.github/workflows/*
+      # msageha/.github の reusable workflow。リポジトリ名だけのパターンでは reusable workflow に一致しない
+      - msageha/.github/.github/workflows/*
   # 止まった job が runner の時間を使い続けないよう、今の最長の job (Claude を動かす job の 30 分) を上限にする
   timeout-too-long:
     max: 30
@@ -21,13 +21,11 @@ config-variables: []
 config-secrets:
   - CLAUDE_CODE_OAUTH_TOKEN
 
-# GitHub の ruleset の設定はコードから読めないので、README「GitHub リポジトリ設定」の ruleset の required checks と手で揃える
+# GitHub の ruleset の設定はコードから読めないので、ruleset の required checks と手で揃える
 required-checks:
   - name: prek
     branches: [main]
-  - name: actions-lint / zizmor
-    branches: [main]
-  - name: actions-lint / jactionlint
+  - name: image
     branches: [main]
   - name: gitleaks / gitleaks
     branches: [main]
