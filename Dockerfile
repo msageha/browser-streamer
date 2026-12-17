@@ -12,9 +12,6 @@ RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.li
     ca-certificates curl jq && \
     rm -rf /var/lib/apt/lists/*
 
-# 題名を 100 文字に切るときに、jq と bash が UTF-8 の文字の単位で数えるようにする
-ENV LANG=C.UTF-8
-
 # 画面の上に翻訳の案内を出させない
 COPY image/chromium-policy.json /etc/chromium/policies/managed/browser-streamer.json
 COPY image/pipewire.conf /etc/pipewire/pipewire.conf.d/browser-streamer.conf

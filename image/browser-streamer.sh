@@ -35,7 +35,7 @@ readonly status_interval=15 status_failure_limit=4
 # ffmpeg は接続に失敗すると URL (stream key を含む) をログに書くので、ログに出る前に伏せる
 redact() {
   local line
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n $line ]]; do
     if [[ -n "${YOUTUBE_STREAM_KEY:-}" ]]; then
       line=${line//"$YOUTUBE_STREAM_KEY"/<YOUTUBE_STREAM_KEY>}
     fi
@@ -46,11 +46,11 @@ redact() {
   done
 }
 
-# YouTube の OAuth の access token を出す。断られたら理由 (invalid_grant 等) を書く
+# YouTube の OAuth の access token を出す。断られたら理由 (invalid_grant 等) を書く。
+# secret はプロセスの一覧から読めないよう、引数ではなく環境変数から jq で form に組み、curl に stdin で渡す
 youtube_token() {
   local response
-  response=$(printf 'client_id=%s&client_secret=%s&refresh_token=%s&grant_type=refresh_token' \
-    "$YOUTUBE_CLIENT_ID" "$YOUTUBE_CLIENT_SECRET" "$YOUTUBE_REFRESH_TOKEN" |
+  response=$(jq -nr '"client_id=\(env.YOUTUBE_CLIENT_ID | @uri)&client_secret=\(env.YOUTUBE_CLIENT_SECRET | @uri)&refresh_token=\(env.YOUTUBE_REFRESH_TOKEN | @uri)&grant_type=refresh_token"' |
     curl -sS --max-time 20 --data @- https://oauth2.googleapis.com/token) || return 1
   if ! jq -er .access_token <<<"$response" 2>/dev/null; then
     echo "ERROR: could not get a YouTube access token: $(jq -r '.error // "no reason"' <<<"$response" 2>/dev/null)" >&2
@@ -72,31 +72,46 @@ youtube_api() {
   printf '%s\n' "$response"
 }
 
+# YouTube Data API の一覧を全ページ読み、items をつないだ {"items": [...]} を出す。$2 は youtube_api の path と同じで、query を含む
+youtube_list() {
+  local token=$1 path=$2 page_token='' pages='' response
+  while
+    response=$(youtube_api "$token" GET "$path${page_token:+&pageToken=$page_token}") || return 1
+    pages+=$response$'\n'
+    page_token=$(jq -r '.nextPageToken // empty' <<<"$response") || return 1
+    [[ -n $page_token ]]
+  do :; done
+  jq -cs 'if all(.[]; (.items | type) == "array") then {items: map(.items) | add} else error("unexpected list response") end' <<<"$pages"
+}
+
 # YOUTUBE_STREAM_KEY の stream に、配信を始められる枠 (配信中か、自動開始の待機中) が結びついていなければ用意する。
-# 前に作って結びつけられなかった枠 (作成の応答を失った枠を含む) は、どの stream にも結びついていない自動開始の待機中の枠で、
-# 開始予定が 24 時間前から 2 分後までのもの (複数あれば最も新しいもの) として見つけ、作り直さずに結びつける。人が先の日時に
-# 予約した枠と、開始予定の無い枠 (API は 1970 年として返す) は使わない。
+# 前に作って結びつけられなかった枠 (作成の応答を失った枠を含む) は、どの stream にも結びついていない待機中の枠のうち、
+# この関数が作る枠と題名・公開範囲・自動開始・自動終了が同じで、開始予定が 24 時間前から 2 分後までのもの (複数あれば最も
+# 新しいもの) として見つけ、作り直さずに結びつける。人が先の日時に予約した枠と、開始予定の無い枠 (API は 1970 年として返す)
+# は使わない。
 # 枠は自動開始・自動終了にするので、送り始めると配信が始まり、送出が止まって約 1 分たつと閉じてアーカイブに残る。
 # 自動開始は stream に映像が届いていない間しか設定できないので、送り始める前に呼ぶ。
 # 呼び出し元は失敗を wait の status で受けるが、関数の中は set -e に頼らず、各段階の失敗を明示して返す
 prepare_youtube_broadcast() {
   local title=$1 token streams stream_id active upcoming since soon broadcast_id start body
   token=$(youtube_token) || return 1
-  streams=$(youtube_api "$token" GET 'liveStreams?part=id,cdn&mine=true&maxResults=50') || return 1
+  streams=$(youtube_list "$token" 'liveStreams?part=id,cdn&mine=true&maxResults=50') || return 1
   stream_id=$(jq -er --arg key "$YOUTUBE_STREAM_KEY" '[.items[] | select(.cdn.ingestionInfo.streamName == $key) | .id][0] // error("no stream has YOUTUBE_STREAM_KEY")' <<<"$streams") || return 1
   # 一覧の条件の broadcastStatus は mine と同時に指定できず、自分の枠だけを返す
-  active=$(youtube_api "$token" GET 'liveBroadcasts?part=id,contentDetails&broadcastStatus=active&broadcastType=event&maxResults=50') || return 1
-  upcoming=$(youtube_api "$token" GET 'liveBroadcasts?part=id,snippet,contentDetails&broadcastStatus=upcoming&broadcastType=event&maxResults=50') || return 1
+  active=$(youtube_list "$token" 'liveBroadcasts?part=id,contentDetails&broadcastStatus=active&broadcastType=event&maxResults=50') || return 1
+  upcoming=$(youtube_list "$token" 'liveBroadcasts?part=id,snippet,status,contentDetails&broadcastStatus=upcoming&broadcastType=event&maxResults=50') || return 1
   # 開始予定は秒まで (小数秒の有無に左右されないよう先頭の 19 文字) を文字列で比べる
   since=$(date -u -d '-24 hours' +%Y-%m-%dT%H:%M:%S) || return 1
   soon=$(date -u -d '+2 minutes' +%Y-%m-%dT%H:%M:%S) || return 1
   # 結びついた使える枠があれば "bound"、結びつける枠があればその ID、どちらも無ければ "new" を出す。応答の形が違えば失敗する
-  broadcast_id=$(jq -nr --arg stream "$stream_id" --arg since "$since" --arg soon "$soon" --argjson active "$active" --argjson upcoming "$upcoming" '
-    def broadcasts: if (.items | type) == "array" and all(.items[]; (.id | type) == "string" and .id != "")
-      then .items[] else error("unexpected broadcast list") end;
+  # 一覧は 1 つの引数の上限 (128 KiB) を超えうるので、引数ではなく stdin で渡す
+  broadcast_id=$(printf '%s\n%s\n' "$active" "$upcoming" | jq -sr --arg stream "$stream_id" --arg title "$title" --arg since "$since" --arg soon "$soon" '
+    .[0] as $active | .[1] as $upcoming |
+    def broadcasts: if all(.items[]; (.id | type) == "string" and .id != "") then .items[] else error("unexpected broadcast list") end;
     if any($active | broadcasts; .contentDetails.boundStreamId == $stream)
       or any($upcoming | broadcasts; .contentDetails.boundStreamId == $stream and .contentDetails.enableAutoStart == true) then "bound"
-    else [$upcoming | broadcasts | select(.contentDetails.boundStreamId == null and .contentDetails.enableAutoStart == true
+    else [$upcoming | broadcasts | select(.contentDetails.boundStreamId == null and .snippet.title == $title
+        and .status.privacyStatus == "public" and .contentDetails.enableAutoStart == true and .contentDetails.enableAutoStop == true
         and (.snippet.scheduledStartTime | type) == "string" and .snippet.scheduledStartTime[:19] >= $since
         and .snippet.scheduledStartTime[:19] <= $soon)]
       | max_by(.snippet.scheduledStartTime) // {id: "new"} | .id
@@ -231,13 +246,15 @@ ffmpeg_args=(
   -f flv
 )
 
-# 1 つの配信先へ送り続け、ffmpeg が終わったら 10 秒後に起動し直す。1 つの ffmpeg で複数の配信先へ送ると、1 つの
+# 1 つの配信先へ送り続け、ffmpeg が終わったら起動し直す。1 つの ffmpeg で複数の配信先へ送ると、1 つの
 # 配信先の切断でほかの配信先への送出も止まるので、配信先ごとに別のプロセスにする。tee muxer を使わないのは、tee が
 # 開く出力には上の TLS の option が渡らないため (ffmpeg 7.1)。
 # YouTube へは送るたびに配信枠を確かめる。送り直しまでに自動終了で枠が閉じていれば、新しい枠で配信を続ける。
+# 送り直すまでの待ちは、送出が 1 分以上続いた後は 10 秒にし、それより早く失敗するたびに 60 秒まで倍にする。失敗し続けるとき
+# (GPU や stream key の誤り等) に YouTube の API を 10 秒ごとに呼び、1 日の quota (既定 10,000 units) を使い切らないため。
 # SIGTERM を受けたら ffmpeg に送り、配信先との接続を閉じさせてから終わる
 stream_to() {
-  local name=$1 url=$2 title=$3 status
+  local name=$1 url=$2 title=$3 status started retry_delay=10
   trap 'stop_jobs; exit 143' TERM
   while true; do
     status=0
@@ -247,14 +264,19 @@ stream_to() {
       wait $! || status=$?
     fi
     if ((status != 0)); then
-      echo "ERROR: could not prepare a YouTube broadcast; retrying in 10 seconds" >&2
+      echo "ERROR: could not prepare a YouTube broadcast; retrying in $retry_delay seconds" >&2
     else
+      started=$SECONDS
       ffmpeg "${ffmpeg_args[@]}" "$url" 2> >(redact >&2) &
       wait $! || status=$?
-      echo "ERROR: ffmpeg for $name exited with status $status; restarting the stream to $name in 10 seconds" >&2
+      if ((SECONDS - started >= 60)); then
+        retry_delay=10
+      fi
+      echo "ERROR: ffmpeg for $name exited with status $status; restarting the stream to $name in $retry_delay seconds" >&2
     fi
-    sleep 10 &
+    sleep "$retry_delay" &
     wait $!
+    retry_delay=$((retry_delay * 2 > 60 ? 60 : retry_delay * 2))
   done
 }
 

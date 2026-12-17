@@ -36,7 +36,7 @@ graph LR
 - **YouTube Live**: 送り始める前に、Data API で配信枠 (broadcast) を用意します。`YOUTUBE_STREAM_KEY` の stream に結びついた配信中の枠か、自動開始の待機中の枠があればそれを使い、無ければ作って結びつけます (作った枠を結びつけられなければ、次はその枠を結びつけ直します)。使う枠が自動終了でなければ、止めても枠は閉じないので、YouTube Studio で終えます。作る枠は、公開・子ども向けではない・自動開始・自動終了です。送り始めると配信が始まり、止めると約 1 分後に枠が閉じてアーカイブに残ります。YouTube がアーカイブを残すのは 12 時間未満の配信だけなので、`on_air` が続く時間は状態を返す側で 12 時間未満にします。
 - **Twitch**: 送り始めると配信が始まり、止めると終わります。タイトルは変えません。
 
-送出は配信先ごとの ffmpeg が行います。1 つの配信先との接続が切れても、ほかの配信先への送出は続け、その配信先だけを 10 秒後に送り直します。YouTube へ送り直すときに、自動終了で枠が閉じていれば新しい枠を作ります。
+送出は配信先ごとの ffmpeg が行います。1 つの配信先との接続が切れても、ほかの配信先への送出は続け、その配信先だけを 10 秒後に送り直します。1 分続かずに失敗し続けるときは、送り直すまでの間隔を 60 秒まで延ばし、YouTube の API の 1 日の quota を使い切らないようにします。YouTube へ送り直すときに、自動終了で枠が閉じていれば新しい枠を作ります。
 
 ## 動かす
 
@@ -74,13 +74,13 @@ services:
       - no-new-privileges:true
 ```
 
-| 環境変数                                                                | 必須                                | 内容                                                                                              |
-| ----------------------------------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `PAGE_URL`                                                              | 必須                                | 配信する画面の URL。応答するまで 30 秒ごとに確かめてから開く                                      |
-| `STATUS_URL`                                                            | 必須                                | 状態の URL                                                                                        |
-| `YOUTUBE_STREAM_KEY`                                                    | どちらかの stream key が必須        | YouTube Live の stream key。この key の stream が、配信枠を結びつける先になる                     |
-| `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` / `YOUTUBE_REFRESH_TOKEN` | `YOUTUBE_STREAM_KEY` を使うとき必須 | 配信枠を作る OAuth の client と refresh token。scope は `https://www.googleapis.com/auth/youtube` |
-| `TWITCH_STREAM_KEY`                                                     | どちらかの stream key が必須        | Twitch のプライマリストリームキー                                                                 |
+| 環境変数                                                                | 必須                                | 内容                                                                                                  |
+| ----------------------------------------------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `PAGE_URL`                                                              | 必須                                | 配信する画面の URL。応答するまで 30 秒ごとに確かめてから開く                                          |
+| `STATUS_URL`                                                            | 必須                                | 状態の URL                                                                                            |
+| `YOUTUBE_STREAM_KEY`                                                    | どちらかの stream key が必須        | YouTube Live の stream key。この key の stream が、配信枠を結びつける先になる。ほかの配信と共用しない |
+| `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` / `YOUTUBE_REFRESH_TOKEN` | `YOUTUBE_STREAM_KEY` を使うとき必須 | 配信枠を作る OAuth の client と refresh token。scope は `https://www.googleapis.com/auth/youtube`     |
+| `TWITCH_STREAM_KEY`                                                     | どちらかの stream key が必須        | Twitch のプライマリストリームキー                                                                     |
 
 ログの stream key は `<YOUTUBE_STREAM_KEY>`・`<TWITCH_STREAM_KEY>` に伏せます。
 
