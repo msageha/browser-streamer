@@ -1,0 +1,34 @@
+*
+
+# ディレクトリを追跡するときは、ディレクトリ自体とその下の両方を許可する (`!/<dir>/` と `!/<dir>/**`)。
+# git は無視したディレクトリの中を見ないので、ディレクトリの行だけでは中のファイルが追跡されない
+!/.github/
+!/.github/**/
+!/.github/CODEOWNERS
+!/.github/jactionlint.yaml
+!/.github/renovate.json
+!/.github/workflows/ci.yaml
+!/.github/workflows/claude.yaml
+!/.github/workflows/claude-sweep.yaml
+!/.github/workflows/pr-title.yaml
+
+!/.config/
+!/.config/commitlint.config.mjs
+!/.config/dprint.json
+
+!/.gitignore
+!/.gitattributes
+!/.editorconfig
+!/README.md
+!/mise.toml
+!/mise.lock
+!/fnox.toml
+!/.pre-commit-config.yaml
+!/typos.toml
+
+# 後に書いた行が優先されるので、許可の行はこの節より上に足す。許可したディレクトリの下でも追跡しない。
+# 環境変数は mise.toml の [env] と fnox で渡し、.env は使わない
+.env*
+*.local.toml
+*.pem
+*.key

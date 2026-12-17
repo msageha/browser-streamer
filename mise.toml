@@ -1,0 +1,48 @@
+# mise.lock の形式 (lockfile_version = 5) を読めるのは 2026.11.15 から
+min_version = "2026.11.15"
+
+# exact version で pin し、latest にしない (Renovate が mise.lock と合わせて更新する)。
+[tools]
+prek = "0.6.0"
+jactionlint = "v2.7.1"
+dprint = "0.66.1"
+fnox = "v1.51.0"
+gitleaks = "8.30.1"
+typos = "1.53.0"
+zizmor = "1.33.1"
+# jactionlint は PATH の shellcheck で run: を検査するため、ローカルと CI で揃えて pin する
+shellcheck = "0.12.0"
+# claude-sweep の reusable workflow が使う
+gh = "2.106.1"
+
+[env]
+# ローカルだけの値は mise.local.toml で上書きする (.gitignore により追跡されない)。
+# 例:
+# MY_VAR = "value"
+# _.file = ".env"
+
+[tasks.pre-commit]
+description = "全ファイルに pre-commit の hook を実行する (CI の prek job と同じ検査)"
+# no-commit-to-branch は検証ではないので、main を checkout したままでも検証できるよう外す。
+# SKIP= の環境変数ではなく option で外すのは、Windows の cmd で動かないため
+run = "prek run --all-files --skip no-commit-to-branch"
+
+[tasks.docs]
+description = "README.md のタスク一覧を mise.toml から生成し直す"
+run = "mise generate task-docs --inject --output README.md"
+
+[hooks]
+# CI では git hook を入れない。CI は prek を直接実行し、prek を入れない job では prek install が失敗して警告になる。
+# Windows では hook を cmd で実行するので、同じ条件を cmd の書き方で書く
+postinstall = { run = '[ -n "${CI:-}" ] || prek install', run_windows = "if not defined CI prek install" }
+
+[settings]
+lockfile = true
+# 手元の mise use / mise upgrade 等がリモートの候補から版を選ぶとき、公開日を取得できる版のうち公開から 7 日未満のものを選ばない。
+# Renovate の更新の猶予は preset の minimumReleaseAge が担う
+minimum_release_age = "7d"
+
+# 手元でも CI の --locked と同じく mise.lock に無い版を拒否する。[settings] の locked はユーザーのグローバルな
+# tool にも効くので、このリポジトリの tool だけに効く tool_config に置く
+[tool_config]
+locked = true

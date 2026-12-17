@@ -1,0 +1,108 @@
+# commitlint を commit-msg stage で動かすため、commit-msg hook も導入する
+default_install_hook_types:
+  - pre-commit
+  - commit-msg
+# stages 未指定の hook は導入した全 hook type で走るため、commit-msg stage で重ねて走らないよう限定する
+default_stages:
+  - pre-commit
+
+repos:
+  # pre-commit/pre-commit-hooks の repo を使うと、prek は hook の Python 依存 (ruamel.yaml 等) を、版の固定も公開からの猶予もなく
+  # 環境を作るたびに解決する。prek 本体に組み込まれた同じ id の実装を使い、版は mise.toml の prek で固定する
+  - repo: builtin
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-json
+      - id: check-toml
+      # mise.lock は拡張子が無く TOML と判定されないので、別に検査する
+      - id: check-toml
+        name: check toml (mise.lock)
+        types: [text]
+        files: (^|/)mise\.lock$
+      # 既定では staged の追加だけを見て、CI の mise run pre-commit では何も検査しないので、追加か変更かを問わず渡したファイルを検査する
+      - id: check-added-large-files
+        args: [--enforce-all]
+      # 派生リポジトリを macOS / Windows でも checkout できるようにする
+      - id: check-case-conflict
+      - id: check-illegal-windows-names
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+      - id: check-symlinks
+      - id: destroyed-symlinks
+      # 既定では merge・rebase の途中でしか検査せず、CI の mise run pre-commit と cherry-pick・stash pop の後では conflict marker が残っても通るので、常に検査する
+      - id: check-merge-conflict
+        args: [--assume-in-merge]
+      - id: mixed-line-ending
+      # Free plan の private リポジトリは ruleset で main への push を止められないので、手元で止める
+      - id: no-commit-to-branch
+        args: [--branch, main]
+  # ツールは mise.toml で pin した版を使う。git hook はシェルの PATH を引き継がないことがあるので、mise exec / mise run で起動する。
+  # ツールを指定しない mise exec は mise.toml の全ツールを解決し、未インストールのものを入れようとするので、hook が使うツールを指定する
+  - repo: local
+    hooks:
+      - id: mise-task-docs
+        name: Sync task docs into README.md
+        language: system
+        entry: mise run docs
+        # README.md を手で直してタスク一覧が崩れたときも同期し直す
+        files: ^(mise\.toml|README\.md)$
+        pass_filenames: false
+      - id: dprint-fmt
+        name: Format json/yaml/markdown/toml with dprint
+        language: system
+        # --allow-no-files: 渡されたファイルがすべて .config/dprint.json の excludes に当たるとき
+        # (mise.lock だけの commit 等) に exit 14 (No files found) で失敗しないようにする
+        entry: mise exec dprint -- dprint fmt --allow-no-files
+        types_or: [json, yaml, markdown, toml]
+      # --strict-exit: error 以外 (warn・info) の所見も失敗にする。
+      # --shellcheck: shellcheck が無いときに run: の検査を黙って飛ばさず失敗にする。
+      # --no-online: 環境変数で online の検査が有効になっても、commit を GitHub API に依存させない (online の検査は CI で行う)。
+      # required-checks の検査は全 workflow を見るので、ファイルを渡さず、workflow を消すだけの commit でも走らせる
+      - id: jactionlint
+        name: Lint GitHub Actions workflows with jactionlint
+        language: system
+        entry: mise exec jactionlint shellcheck -- jactionlint --strict-exit --no-online --shellcheck shellcheck
+        files: (^\.github/|(^|/)action\.ya?ml$)
+        pass_filenames: false
+        include_deleted: true
+      - id: typos
+        name: Check spelling with typos
+        language: system
+        # prek はファイル名を直接渡すので、--force-exclude で typos の設定の除外を渡したファイルにも適用する。
+        # 明示的に渡されたファイルは binary でも検査するので、text だけを渡す
+        entry: mise exec typos -- typos --force-exclude
+        types: [text]
+      # --offline: 環境の token を拾っても、commit を GitHub API に依存させない (online audit は CI で行う)。
+      # ファイルを渡すのは、作業ツリー全体を走査すると未追跡の草稿で commit が止まるため
+      - id: zizmor
+        name: Audit GitHub Actions workflows and hook config with zizmor
+        language: system
+        entry: mise exec zizmor -- zizmor --persona auditor --strict-collection --offline
+        files: (^\.github/workflows/[^/]+\.ya?ml$|(^|/)action\.ya?ml$|^\.github/dependabot\.ya?ml$|^\.pre-commit-(config|hooks)\.yaml$)
+      # CI の gitleaks job は commit 後の検知なので、commit 前に止めるのはこの hook が担う
+      # (GitHub Free plan の private リポジトリには push protection が無い)
+      - id: gitleaks
+        name: Scan staged changes for secrets with gitleaks
+        language: system
+        entry: mise exec gitleaks -- gitleaks git --pre-commit --redact --staged --verbose
+        pass_filenames: false
+      - id: commitlint
+        name: Lint commit message with commitlint
+        # language: node なので prek が node と依存を隔離環境に入れる。リポジトリに node は要らない
+        language: node
+        # additional_dependencies が引く依存も公開から 7 日たった版に限る。npm の min-release-age は npm 11.10 以上でしか効かず、
+        # language_version が無いと prek は手元や runner に既にある Node.js とその npm を使うので、npm 11.10 以上を同梱する版を指定する
+        # renovate: depName=node
+        language_version: "26.14.0"
+        # prek は依存を npm install -g で入れ、global mode ではプロジェクトの .npmrc を読まないので、環境変数で渡す。
+        # commitlint とその依存は install script を要さないので、依存の install 時にコードを動かさないよう止める
+        env:
+          npm_config_min_release_age: "7"
+          npm_config_ignore_scripts: "true"
+        additional_dependencies:
+          ["@commitlint/cli@21.3.0", "@commitlint/config-conventional@21.3.0"]
+        # commitlint は .config/ の設定を自動では探さない。prek は commit message のファイルを最後に渡すので、--edit を最後に置く
+        entry: commitlint --config .config/commitlint.config.mjs --edit
+        stages: [commit-msg]
