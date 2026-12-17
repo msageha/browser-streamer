@@ -62,19 +62,23 @@ container=$(docker run -d --platform linux/amd64 --read-only --tmpfs /tmp --tmpf
   --cap-drop ALL --security-opt no-new-privileges --init -v "$work:/check:ro" \
   -e PAGE_URL=file:///check/page.html -e STATUS_URL=file:///check/status.json -e TWITCH_STREAM_KEY=live_check_image \
   browser-streamer:latest)
+# ログは変数に取ってから照合する。pipefail の下で docker logs を grep -q に直接つなぐと、grep が先に終わって docker logs が
+# SIGPIPE で失敗し、一致しても失敗になる
 for _ in $(seq 120); do
-  if docker logs "$container" 2>&1 | grep -q 'ffmpeg for twitch exited'; then
+  logs=$(docker logs "$container" 2>&1)
+  if grep -q 'ffmpeg for twitch exited' <<<"$logs"; then
     break
   fi
   sleep 1
 done
-docker logs "$container" 2>&1 | grep -q 'started streaming: check-image' || { echo "streaming did not start" >&2; exit 1; }
-docker logs "$container" 2>&1 | grep -q 'ffmpeg for twitch exited' || { echo "ffmpeg was not started" >&2; exit 1; }
+grep -q 'started streaming: check-image' <<<"$logs" || { echo "streaming did not start" >&2; exit 1; }
+grep -q 'ffmpeg for twitch exited' <<<"$logs" || { echo "ffmpeg was not started" >&2; exit 1; }
 # init の process は、script が signal で終わったときも 143 を返すので、script が trap で止まったことをログで見る
 docker stop "$container" >/dev/null
 status=$(docker wait "$container")
 [ "$status" = 143 ] || { echo "browser-streamer exited with $status on SIGTERM" >&2; exit 1; }
-docker logs "$container" 2>&1 | grep -q 'received a signal; stopping' || { echo "browser-streamer did not handle SIGTERM" >&2; exit 1; }
+logs=$(docker logs "$container" 2>&1)
+grep -q 'received a signal; stopping' <<<"$logs" || { echo "browser-streamer did not handle SIGTERM" >&2; exit 1; }
 """
 
 [hooks]
