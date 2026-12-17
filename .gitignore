@@ -25,6 +25,13 @@
 !/fnox.toml
 !/.pre-commit-config.yaml
 !/typos.toml
+!/LICENSE
+
+!/Dockerfile
+!/.dockerignore
+!/.hadolint.yaml
+!/image/
+!/image/**
 
 # 後に書いた行が優先されるので、許可の行はこの節より上に足す。許可したディレクトリの下でも追跡しない。
 # 環境変数は mise.toml の [env] と fnox で渡し、.env は使わない
