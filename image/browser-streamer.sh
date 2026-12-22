@@ -3,7 +3,8 @@
 # H.264 (Intel GPU の VAAPI) と AAC に encode して、stream key を設定した YouTube Live・Twitch へ RTMPS で送る。
 # YouTube へは、送り始める前に自動開始・自動終了の配信枠を用意するので、送出を止めると約 1 分後に枠が閉じてアーカイブに残る。
 # 送出は配信先ごとの ffmpeg が担い、切れたら (相手の ingest の切断・回線の不調)、Chromium とほかの配信先への送出は
-# そのままに、その配信先への送出だけをやり直す。外部の不調ではコンテナを終わらせない。
+# そのままに、その配信先への送出だけをやり直す。開いたページが読み込みに失敗していれば、PAGE_URL が応答するのを待って
+# 開き直す。外部の不調ではコンテナを終わらせない。
 # Chromium・Xvfb・PipeWire (pipewire・wireplumber・pipewire-pulse) が終わったときは、コンテナごと終えて restart policy に
 # 起動し直させる
 set -euo pipefail
@@ -206,6 +207,87 @@ until curl -fsS --max-time 10 -o /dev/null "$PAGE_URL"; do
   wait $!
 done
 
+# 開いたページを調べて開き直すために、Chromium の DevTools Protocol を、TCP の port を開かずに pipe で使う (Chromium は
+# fd 3 から読み、fd 4 へ書く。メッセージは NUL で区切った JSON)。
+# FIFO は読み書きの両方で開き、相手が開くのを待たずに開けるようにする。開いた後は名前が要らないので消す
+cdp_dir=$(mktemp -d)
+mkfifo "$cdp_dir/to-chromium" "$cdp_dir/from-chromium"
+exec {cdp_in}<>"$cdp_dir/to-chromium" {cdp_out}<>"$cdp_dir/from-chromium"
+rm "$cdp_dir/to-chromium" "$cdp_dir/from-chromium"
+rmdir "$cdp_dir"
+
+# DevTools Protocol の method を呼び、応答の result を出す。$1 は method、$2 は params の JSON、$3 は session ID (省略可)。
+# 応答までに届いたほかのメッセージ (event・期限を過ぎた前の応答) は読み捨て、応答を 10 秒待って諦める。
+# Chromium は id が 32 bit の整数に収まらない要求に応答しないので、id は 30 bit の乱数にする
+cdp() {
+  local method=$1 params=${2:-'{}'} session=${3:-} id=$((RANDOM << 15 | RANDOM)) deadline=$((SECONDS + 10)) message
+  jq -nj --argjson id "$id" --arg method "$method" --argjson params "$params" --arg session "$session" \
+    '{id: $id, method: $method, params: $params} + if $session == "" then {} else {sessionId: $session} end' >&"$cdp_in" || return 1
+  printf '\0' >&"$cdp_in"
+  while ((SECONDS < deadline)) && read -r -d '' -t "$((deadline - SECONDS))" -u "$cdp_out" message; do
+    if jq -e --argjson id "$id" '.id == $id' <<<"$message" >/dev/null 2>&1; then
+      jq -ec '.result // error("DevTools \(.error.message)")' <<<"$message" || return 1
+      return 0
+    fi
+  done
+  echo "ERROR: DevTools $method did not respond" >&2
+  return 1
+}
+
+# 開いているページが読み込みに失敗したかを調べる関数の式。引数は PAGE_READY_SELECTOR (無ければ空文字列) で、失敗していれば
+# 理由を、していなければ空文字列を返す。Chromium は、開いたページが読み込みに失敗しても (接続できないときの Chromium の誤りの
+# ページ・502 等の応答・script を読めずに描けない) 読み直さず、ページが自分を読み直すときに失敗してもそのまま映し続ける。
+# 文書を開いてから 30 秒は、読み込みの途中として PAGE_READY_SELECTOR の要素を待つ
+readonly page_check='((readySelector) => {
+  if (location.protocol === "chrome-error:") {
+    return "the browser shows its error page";
+  }
+  const navigation = performance.getEntriesByType("navigation")[0];
+  if (navigation !== undefined && navigation.responseStatus >= 400) {
+    return location.href + " returned " + navigation.responseStatus;
+  }
+  if (readySelector !== "" && document.querySelector(readySelector) === null && performance.now() > 30000) {
+    return "no element matches PAGE_READY_SELECTOR";
+  }
+  return "";
+})'
+
+# PAGE_URL を開き直す。失敗の応答がキャッシュされていると、開き直してもそれを映すので、先にキャッシュを消す。
+# PAGE_URL が fragment を含み、開いているページと fragment の前まで同じだと、navigate は文書を読み直さない
+# (応答に loaderId が無い) ので、読み直させる
+reopen_page() {
+  local result
+  cdp Network.clearBrowserCache '{}' "$page_session" >/dev/null || return 1
+  result=$(cdp Page.navigate "$(jq -nc --arg url "$PAGE_URL" '{url: $url}')" "$page_session") || return 1
+  if ! jq -e .loaderId <<<"$result" >/dev/null; then
+    cdp Page.reload '{}' "$page_session" >/dev/null || return 1
+  fi
+}
+
+# page_check_interval 秒ごとに、開いているページが読み込みに失敗していれば、PAGE_URL が応答するときに開き直す (応答しない
+# 間に開いても失敗するため)。調べられないとき (ページが読み込み直している途中等) は開き直さず、次の確認に任せる。
+# 状態の URL の確認を待たせないよう、背面で動かす
+readonly page_check_interval=15
+watch_page() {
+  local check reason
+  check=$(jq -nc --arg check "$page_check" --arg selector "${PAGE_READY_SELECTOR:-}" \
+    '{expression: "\($check)(\($selector | tojson))", returnByValue: true}')
+  while true; do
+    sleep "$page_check_interval"
+    if ! reason=$(cdp Runtime.evaluate "$check" "$page_session" |
+      jq -er 'if .exceptionDetails then error(.exceptionDetails.exception.description // .exceptionDetails.text) else .result.value end'); then
+      echo "ERROR: could not inspect the page" >&2
+    elif [[ -n $reason ]]; then
+      if curl -fsS --max-time 10 -o /dev/null "$PAGE_URL"; then
+        echo "ERROR: the page failed ($reason); reopening $PAGE_URL" >&2
+        reopen_page || echo "ERROR: could not reopen $PAGE_URL" >&2
+      else
+        echo "ERROR: the page failed ($reason) and $PAGE_URL is not available; checking again in $page_check_interval seconds" >&2
+      fi
+    fi
+  done
+}
+
 # --no-sandbox: Chromium の sandbox は user namespace を作るので、Docker の既定の seccomp では起動できない。
 # 開くのは PAGE_URL とそれが埋め込むページだけで、コンテナは root を持たない。
 # --autoplay-policy: 埋め込んだ映像を、音を出したまま操作なしで再生させる。
@@ -213,6 +295,7 @@ done
 # 開くページが読めるわけではないが、Chromium が使わない secret は渡さない
 env -u YOUTUBE_STREAM_KEY -u YOUTUBE_CLIENT_ID -u YOUTUBE_CLIENT_SECRET -u YOUTUBE_REFRESH_TOKEN -u TWITCH_STREAM_KEY \
   chromium \
+  --remote-debugging-pipe \
   --no-sandbox \
   --kiosk \
   --no-first-run \
@@ -223,8 +306,15 @@ env -u YOUTUBE_STREAM_KEY -u YOUTUBE_CLIENT_ID -u YOUTUBE_CLIENT_SECRET -u YOUTU
   --window-position=0,0 \
   --window-size=1920,1080 \
   --log-level=3 \
-  "$PAGE_URL" &
+  "$PAGE_URL" 3<&"$cdp_in" 4>&"$cdp_out" &
 base_pids+=("$!")
+# 調べて開き直すのは、起動時に PAGE_URL を開いたタブ。Chromium は起動を終えるまで DevTools Protocol に応答しない
+until page_target=$(cdp Target.getTargets | jq -er 'first(.targetInfos[] | select(.type == "page")).targetId'); do
+  require_running
+  sleep 1
+done
+page_session=$(cdp Target.attachToTarget "$(jq -nc --arg target "$page_target" '{targetId: $target, flatten: true}')" | jq -er .sessionId)
+watch_page &
 
 # 映像は YouTube の 1080p30 の下限 (5 Mbps) を超え、音声と合わせて Twitch の上限 (6 Mbps) に収まる CBR にする。
 # keyframe は両方が推奨する 2 秒ごと。x11grab の RGB を GPU で BT.709 の YUV に変換し、その色の情報を付ける。
