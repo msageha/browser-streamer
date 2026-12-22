@@ -198,7 +198,7 @@ done
 pactl load-module module-null-sink sink_name=live >/dev/null
 pactl set-default-sink live
 
-# Chromium は開いた URL の誤りのページ (502 等) を読み直さないので、PAGE_URL が応答するまで開かない。
+# 起動してすぐに誤りのページ (502 等) を映さないよう、PAGE_URL が応答するまで開かない。
 # 応答が途中で止まっても待ち続けないよう、1 回の確認に期限を付ける
 until curl -fsS --max-time 10 -o /dev/null "$PAGE_URL"; do
   require_running
@@ -216,14 +216,22 @@ exec {cdp_in}<>"$cdp_dir/to-chromium" {cdp_out}<>"$cdp_dir/from-chromium"
 rm "$cdp_dir/to-chromium" "$cdp_dir/from-chromium"
 rmdir "$cdp_dir"
 
-# DevTools Protocol の method を呼び、応答の result を出す。$1 は method、$2 は params の JSON、$3 は session ID (省略可)。
-# 応答までに届いたほかのメッセージ (event・期限を過ぎた前の応答) は読み捨て、応答を 10 秒待って諦める。
+# DevTools Protocol の要求を送り、その id を出す。$1 は method、$2 は params の JSON、$3 は session ID (省略可)。
 # Chromium は id が 32 bit の整数に収まらない要求に応答しないので、id は 30 bit の乱数にする
-cdp() {
-  local method=$1 params=${2:-'{}'} session=${3:-} id=$((RANDOM << 15 | RANDOM)) deadline=$((SECONDS + 10)) message
+cdp_send() {
+  local method=$1 params=${2:-'{}'} session=${3:-} id=$((RANDOM << 15 | RANDOM))
   jq -nj --argjson id "$id" --arg method "$method" --argjson params "$params" --arg session "$session" \
     '{id: $id, method: $method, params: $params} + if $session == "" then {} else {sessionId: $session} end' >&"$cdp_in" || return 1
   printf '\0' >&"$cdp_in"
+  echo "$id"
+}
+
+# DevTools Protocol の method を呼び、応答の result を出す。引数は cdp_send と同じ。
+# 応答までに届いたほかのメッセージ (event・期限を過ぎた前の応答) は読み捨て、応答を 10 秒待って諦める。
+# 応答は 1 つの pipe から読むので、同時に呼ぶのは 1 つのプロセスだけにする (ほかの呼び出しの応答を読み捨てるため)
+cdp() {
+  local method=$1 id deadline=$((SECONDS + 10)) message
+  id=$(cdp_send "$@") || return 1
   while ((SECONDS < deadline)) && read -r -d '' -t "$((deadline - SECONDS))" -u "$cdp_out" message; do
     if jq -e --argjson id "$id" '.id == $id' <<<"$message" >/dev/null 2>&1; then
       jq -ec '.result // error("DevTools \(.error.message)")' <<<"$message" || return 1
@@ -235,9 +243,7 @@ cdp() {
 }
 
 # 開いているページが読み込みに失敗したかを調べる関数の式。引数は PAGE_READY_SELECTOR (無ければ空文字列) で、失敗していれば
-# 理由を、していなければ空文字列を返す。Chromium は、開いたページが読み込みに失敗しても (接続できないときの Chromium の誤りの
-# ページ・502 等の応答・script を読めずに描けない) 読み直さず、ページが自分を読み直すときに失敗してもそのまま映し続ける。
-# 文書を開いてから 30 秒は、読み込みの途中として PAGE_READY_SELECTOR の要素を待つ
+# 理由を、していなければ空文字列を返す。文書を開いてから 30 秒は、読み込みの途中として PAGE_READY_SELECTOR の要素を待つ
 readonly page_check='((readySelector) => {
   if (location.protocol === "chrome-error:") {
     return "the browser shows its error page";
@@ -265,25 +271,37 @@ reopen_page() {
 }
 
 # page_check_interval 秒ごとに、開いているページが読み込みに失敗していれば、PAGE_URL が応答するときに開き直す (応答しない
-# 間に開いても失敗するため)。調べられないとき (ページが読み込み直している途中等) は開き直さず、次の確認に任せる。
-# 状態の URL の確認を待たせないよう、背面で動かす
-readonly page_check_interval=15
+# 間に開いても失敗するため)。ページは読み込み直している途中にも調べられないことがあるので、調べられないのが
+# page_inspect_failure_limit 回続いたときだけ、ページが応答しない (renderer の crash・script の無限ループ等) とみなして
+# 開き直す。状態の URL の確認を待たせないよう、背面で動かす
+readonly page_check_interval=15 page_inspect_failure_limit=3
 watch_page() {
-  local check reason
+  local check reason failures=0
   check=$(jq -nc --arg check "$page_check" --arg selector "${PAGE_READY_SELECTOR:-}" \
     '{expression: "\($check)(\($selector | tojson))", returnByValue: true}')
   while true; do
     sleep "$page_check_interval"
-    if ! reason=$(cdp Runtime.evaluate "$check" "$page_session" |
+    if reason=$(cdp Runtime.evaluate "$check" "$page_session" |
       jq -er 'if .exceptionDetails then error(.exceptionDetails.exception.description // .exceptionDetails.text) else .result.value end'); then
-      echo "ERROR: could not inspect the page" >&2
-    elif [[ -n $reason ]]; then
-      if curl -fsS --max-time 10 -o /dev/null "$PAGE_URL"; then
-        echo "ERROR: the page failed ($reason); reopening $PAGE_URL" >&2
-        reopen_page || echo "ERROR: could not reopen $PAGE_URL" >&2
-      else
-        echo "ERROR: the page failed ($reason) and $PAGE_URL is not available; checking again in $page_check_interval seconds" >&2
+      failures=0
+    else
+      failures=$((failures + 1))
+      echo "ERROR: could not inspect the page ($failures in a row)" >&2
+      ((failures >= page_inspect_failure_limit)) || continue
+      reason="the page did not respond"
+    fi
+    [[ -n $reason ]] || continue
+    if curl -fsS --max-time 10 -o /dev/null "$PAGE_URL"; then
+      echo "ERROR: the page failed ($reason); reopening $PAGE_URL" >&2
+      # 応答しない renderer は、同じ site への navigate を受けても新しい文書を開けないので、先に終わらせる。
+      # renderer が終わると Page.crash への応答は返らないので、待たない
+      if ((failures >= page_inspect_failure_limit)); then
+        cdp_send Page.crash '{}' "$page_session" >/dev/null || echo "ERROR: could not stop the renderer of the page" >&2
       fi
+      reopen_page || echo "ERROR: could not reopen $PAGE_URL" >&2
+      failures=0
+    else
+      echo "ERROR: the page failed ($reason) and $PAGE_URL is not available; checking again in $page_check_interval seconds" >&2
     fi
   done
 }
@@ -306,14 +324,26 @@ env -u YOUTUBE_STREAM_KEY -u YOUTUBE_CLIENT_ID -u YOUTUBE_CLIENT_SECRET -u YOUTU
   --window-position=0,0 \
   --window-size=1920,1080 \
   --log-level=3 \
-  "$PAGE_URL" 3<&"$cdp_in" 4>&"$cdp_out" &
+  about:blank 3<&"$cdp_in" 4>&"$cdp_out" &
 base_pids+=("$!")
-# 調べて開き直すのは、起動時に PAGE_URL を開いたタブ。Chromium は起動を終えるまで DevTools Protocol に応答しない
+# 調べて開き直すのは、起動時に開いたタブ。Chromium は起動を終えるまで DevTools Protocol に応答しない
 until page_target=$(cdp Target.getTargets | jq -er 'first(.targetInfos[] | select(.type == "page")).targetId'); do
   require_running
   sleep 1
 done
 page_session=$(cdp Target.attachToTarget "$(jq -nc --arg target "$page_target" '{targetId: $target, flatten: true}')" | jq -er .sessionId)
+# CSS selector として読めない PAGE_READY_SELECTOR は、開き直しても直らない設定の誤りなので、起動時に止める。
+# PAGE_URL のページは応答しないこともあるので、何も読み込まない about:blank で調べてから PAGE_URL を開く
+if [[ -n ${PAGE_READY_SELECTOR:-} ]]; then
+  selector_check=$(cdp Runtime.evaluate "$(jq -nc --arg selector "$PAGE_READY_SELECTOR" \
+    '{expression: "document.createDocumentFragment().querySelector(\($selector | tojson))"}')" "$page_session")
+  if jq -e .exceptionDetails <<<"$selector_check" >/dev/null; then
+    echo "ERROR: PAGE_READY_SELECTOR is not a valid CSS selector: $PAGE_READY_SELECTOR" >&2
+    exit 1
+  fi
+fi
+# navigate の応答を待てなくても Chromium は開き続け、開けなければ誤りのページになるので、その後は watch_page に任せる
+cdp Page.navigate "$(jq -nc --arg url "$PAGE_URL" '{url: $url}')" "$page_session" >/dev/null || echo "ERROR: could not open $PAGE_URL" >&2
 watch_page &
 
 # 映像は YouTube の 1080p30 の下限 (5 Mbps) を超え、音声と合わせて Twitch の上限 (6 Mbps) に収まる CBR にする。
