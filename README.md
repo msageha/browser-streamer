@@ -74,13 +74,14 @@ services:
       - no-new-privileges:true
 ```
 
-| 環境変数                                                                | 必須                                | 内容                                                                                                  |
-| ----------------------------------------------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `PAGE_URL`                                                              | 必須                                | 配信する画面の URL。応答するまで 30 秒ごとに確かめてから開く                                          |
-| `STATUS_URL`                                                            | 必須                                | 状態の URL                                                                                            |
-| `YOUTUBE_STREAM_KEY`                                                    | どちらかの stream key が必須        | YouTube Live の stream key。この key の stream が、配信枠を結びつける先になる。ほかの配信と共用しない |
-| `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` / `YOUTUBE_REFRESH_TOKEN` | `YOUTUBE_STREAM_KEY` を使うとき必須 | 配信枠を作る OAuth の client と refresh token。scope は `https://www.googleapis.com/auth/youtube`     |
-| `TWITCH_STREAM_KEY`                                                     | どちらかの stream key が必須        | Twitch のプライマリストリームキー                                                                     |
+| 環境変数                                                                | 必須                                | 内容                                                                                                                                                                               |
+| ----------------------------------------------------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PAGE_URL`                                                              | 必須                                | 配信する画面の URL。応答するまで 30 秒ごとに確かめてから開く                                                                                                                       |
+| `PAGE_READY_SELECTOR`                                                   | 任意                                | 配信する画面を描き終えたときにだけ現れる要素の CSS selector。文書を開いて 30 秒たっても無ければ開き直す ([仕組みと制限](#仕組みと制限))。selector として読めなければ起動時に止まる |
+| `STATUS_URL`                                                            | 必須                                | 状態の URL                                                                                                                                                                         |
+| `YOUTUBE_STREAM_KEY`                                                    | どちらかの stream key が必須        | YouTube Live の stream key。この key の stream が、配信枠を結びつける先になる。ほかの配信と共用しない                                                                              |
+| `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` / `YOUTUBE_REFRESH_TOKEN` | `YOUTUBE_STREAM_KEY` を使うとき必須 | 配信枠を作る OAuth の client と refresh token。scope は `https://www.googleapis.com/auth/youtube`                                                                                  |
+| `TWITCH_STREAM_KEY`                                                     | どちらかの stream key が必須        | Twitch のプライマリストリームキー                                                                                                                                                  |
 
 ログの stream key は `<YOUTUBE_STREAM_KEY>`・`<TWITCH_STREAM_KEY>` に伏せます。
 
@@ -98,7 +99,8 @@ services:
 - Chromium は sandbox を使いません (`--no-sandbox`)。sandbox は user namespace を作るので、Docker の既定の seccomp では起動できないためです。開くのは `PAGE_URL` とそれが埋め込むページだけです。
 - Chromium・Xvfb・PipeWire が終わったときはコンテナが終わるので、restart policy で起動し直させます。配信先や状態の URL の不調では、コンテナを終わらせません。
 - SIGTERM を受けると、ffmpeg に配信先との接続を閉じさせてから終わります。状態の URL の応答を待つ間 (最長 5 秒) は受けられないので、接続を閉じる時間も見込んで `stop_grace_period` を 30 秒にします。
-- `PAGE_URL` は開いたまま読み込み直しません。画面を変えたときは、コンテナを起動し直します。
+- Chromium は、502 等の応答を受けたページを読み直しません。接続できずに Chromium の誤りのページになったときは自分で読み直しますが、失敗が続くと間隔を最長 30 分まで延ばします。そのため 15 秒ごとに、開いているページが読み込みに失敗していないかを確かめます。失敗とみなすのは、ページの応答の status が 400 以上のときと、接続できずに Chromium の誤りのページになったときです。`PAGE_READY_SELECTOR` を設定すると、文書を開いてから 30 秒たってもその要素が無いときも失敗とみなします (HTML は読めたが script を読めずに描けない等)。ページを調べられないことが 3 回続いたとき (renderer の crash・script の無限ループ等) も失敗とみなします。失敗していれば `PAGE_URL` が応答するのを待って開き直し、`ERROR: the page failed` で始まる行をログに書きます。ページが自分を読み直したときの失敗 (読み直しが配信する側のサーバーの再起動に当たった等) も、これで戻ります。
+- それ以外では `PAGE_URL` を読み込み直しません。画面を変えたときは、コンテナを起動し直すか、ページが自分で読み直すようにします。
 
 ## 開発
 
