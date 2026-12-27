@@ -12,7 +12,7 @@ rules:
       - jdx/mise-action
       - anthropics/claude-code-action
       # msageha/.github の reusable workflow。リポジトリ名だけのパターンでは reusable workflow に一致しない
-      - msageha/.github/.github/workflows/*
+      - msageha/.github/.github/workflows/reusable-*
   # 止まった job が runner の時間を使い続けないよう、今の最長の job (Claude を動かす job の 30 分) を上限にする
   timeout-too-long:
     max: 30
