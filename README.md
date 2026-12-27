@@ -112,6 +112,12 @@ mise install
 mise run check-image  # イメージを build し、中身と設定の不足の検出を確かめる (Docker が要る)
 ```
 
+## ライセンス
+
+Copyright (C) 2026 Mizuki Sango (msageha)
+
+[AGPL-3.0-only](LICENSE) で公開しています。配布するときは、著作権表示を残し、受け取る人にソースコードを同じライセンスで提供する必要があります。改変版をネットワーク越しに使わせるときも、使う人にソースコードを同じように提供する必要があります。
+
 ## タスク
 
 `mise run <task>` で実行します。一覧は `mise.toml` の `[tasks]` から hook が生成します。
