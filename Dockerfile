@@ -1,7 +1,7 @@
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 LABEL org.opencontainers.image.source="https://github.com/msageha/browser-streamer" \
-      org.opencontainers.image.licenses="GPL-3.0-only"
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 
 # intel-media-va-driver-non-free: main の intel-media-va-driver は、Comet Lake 等の世代の GPU の H.264 の encode を持たない。
 # fonts-noto-cjk: 配信する画面の日本語を描く
