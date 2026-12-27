@@ -11,7 +11,7 @@ rules:
       - actions/checkout
       - jdx/mise-action
       # msageha/.github の reusable workflow。リポジトリ名だけのパターンでは reusable workflow に一致しない
-      - msageha/.github/.github/workflows/*
+      - msageha/.github/.github/workflows/reusable-*
   # 止まった job が runner の時間を使い続けないよう、今の最長の job (ci.yaml の image の 20 分) を上限にする
   timeout-too-long:
     max: 20
