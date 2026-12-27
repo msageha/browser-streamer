@@ -29,7 +29,7 @@ jobs:
     if: ${{ github.event.action != 'closed' }}
     permissions:
       contents: read
-    uses: msageha/.github/.github/workflows/reusable-pr-title.yaml@7b4ef414acedce5132c3972ed5aa826192bd0758 # v1.0.1
+    uses: msageha/.github/.github/workflows/reusable-pr-title.yaml@63e6bb0ea507a22660b62e192e2858401ce09eb3 # v1.1.4
     with:
       # renovate: depName=jdx/mise
-      mise-version: 2026.12.6
+      mise-version: 2026.12.14

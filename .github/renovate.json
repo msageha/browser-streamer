@@ -1,4 +1,4 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>msageha/.github:renovate-preset#v1.0.1"]
+  "extends": ["github>msageha/.github:renovate-preset#v1.1.4"]
 }
