@@ -5,7 +5,7 @@
 !/.github/
 !/.github/**/
 !/.github/CODEOWNERS
-!/.github/jactionlint.yaml
+!/.github/arbitre.yaml
 !/.github/renovate.json
 !/.github/workflows/ci.yaml
 !/.github/workflows/claude.yaml

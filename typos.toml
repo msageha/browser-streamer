@@ -1,2 +1,6 @@
 [default]
 locale = "en-us"
+
+[default.extend-words]
+# GitHub Actions の lint の名前。typos は arbiter の誤りと判定する
+arbitre = "arbitre"
