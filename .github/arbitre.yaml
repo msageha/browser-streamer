@@ -24,6 +24,10 @@ config-secrets:
 required-checks:
   - name: prek
     branches: [main]
+  - name: actions-lint / zizmor
+    branches: [main]
+  - name: actions-lint / arbitre
+    branches: [main]
   - name: image
     branches: [main]
   - name: gitleaks / gitleaks
