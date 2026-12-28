@@ -37,7 +37,7 @@ run = """
 #!/usr/bin/env bash
 set -euo pipefail
 docker run --rm --platform linux/amd64 --entrypoint sh browser-streamer:latest -c '
-  for command in chromium Xvfb pipewire wireplumber pipewire-pulse pactl ffmpeg curl jq; do
+  for command in chromium Xvfb pipewire wireplumber pipewire-pulse pactl pw-link ffmpeg curl jq; do
     command -v "$command" >/dev/null || { echo "missing: $command" >&2; exit 1; }
   done
   ffmpeg -hide_banner -encoders | grep -q h264_vaapi || { echo "missing: h264_vaapi" >&2; exit 1; }

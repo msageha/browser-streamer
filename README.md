@@ -38,6 +38,24 @@ graph LR
 
 送出は配信先ごとの ffmpeg が行います。1 つの配信先との接続が切れても、ほかの配信先への送出は続け、その配信先だけを 10 秒後に送り直します。1 分続かずに失敗し続けるときは、送り直すまでの間隔を 60 秒まで延ばし、YouTube の API の 1 日の quota を使い切らないようにします。YouTube へ送り直すときに、自動終了で枠が閉じていれば新しい枠を作ります。
 
+## 一部の配信先にだけ載せる音声
+
+読み上げのように、一部の配信先にだけ載せたい音声は、ページから出力機器 `voice` に鳴らします。`VOICE_DESTINATIONS` の配信先には、ふだんの音声 (既定の出力機器に鳴らしたもの) に `voice` の音声を足して送り、ほかの配信先にはふだんの音声だけを送ります。
+
+```js
+const devices = await navigator.mediaDevices.enumerateDevices();
+const voice = devices.find(({ kind, label }) => kind === "audiooutput" && label === "voice");
+if (voice !== undefined) {
+  const context = new AudioContext();
+  await context.setSinkId(voice.deviceId);
+  // context.destination に鳴らした音声が、VOICE_DESTINATIONS の配信先にだけ載る
+}
+```
+
+- `VOICE_DESTINATIONS` を設定していないと、`voice` はありません。そのときに既定の出力機器へ鳴らすと、すべての配信先に載ります。
+- `voice` は、`PAGE_URL` の origin のページから使えます。埋め込んだ別の origin のページには見えません。ブラウザの制約で、`PAGE_URL` は HTTPS (か localhost) にします。
+- 2 つの音声は音量を変えずに足し、足して最大の振幅を超えるところだけ音量を下げます。`voice` の音量はページで決めます。
+
 ## 動かす
 
 コンテナには Intel の GPU (VAAPI。`/dev/dri/renderD128`) を渡し、その device の group で動かします。root を持たず、root file system を読み取り専用にして `/tmp` だけを tmpfs にしても動きます。
@@ -74,14 +92,15 @@ services:
       - no-new-privileges:true
 ```
 
-| 環境変数                                                                | 必須                                | 内容                                                                                                                                                                               |
-| ----------------------------------------------------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PAGE_URL`                                                              | 必須                                | 配信する画面の URL。応答するまで 30 秒ごとに確かめてから開く                                                                                                                       |
-| `PAGE_READY_SELECTOR`                                                   | 任意                                | 配信する画面を描き終えたときにだけ現れる要素の CSS selector。文書を開いて 30 秒たっても無ければ開き直す ([仕組みと制限](#仕組みと制限))。selector として読めなければ起動時に止まる |
-| `STATUS_URL`                                                            | 必須                                | 状態の URL                                                                                                                                                                         |
-| `YOUTUBE_STREAM_KEY`                                                    | どちらかの stream key が必須        | YouTube Live の stream key。この key の stream が、配信枠を結びつける先になる。ほかの配信と共用しない                                                                              |
-| `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` / `YOUTUBE_REFRESH_TOKEN` | `YOUTUBE_STREAM_KEY` を使うとき必須 | 配信枠を作る OAuth の client と refresh token。scope は `https://www.googleapis.com/auth/youtube`                                                                                  |
-| `TWITCH_STREAM_KEY`                                                     | どちらかの stream key が必須        | Twitch のプライマリストリームキー                                                                                                                                                  |
+| 環境変数                                                                | 必須                                | 内容                                                                                                                                                                                                      |
+| ----------------------------------------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PAGE_URL`                                                              | 必須                                | 配信する画面の URL。応答するまで 30 秒ごとに確かめてから開く                                                                                                                                              |
+| `PAGE_READY_SELECTOR`                                                   | 任意                                | 配信する画面を描き終えたときにだけ現れる要素の CSS selector。文書を開いて 30 秒たっても無ければ開き直す ([仕組みと制限](#仕組みと制限))。selector として読めなければ起動時に止まる                        |
+| `STATUS_URL`                                                            | 必須                                | 状態の URL                                                                                                                                                                                                |
+| `YOUTUBE_STREAM_KEY`                                                    | どちらかの stream key が必須        | YouTube Live の stream key。この key の stream が、配信枠を結びつける先になる。ほかの配信と共用しない                                                                                                     |
+| `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` / `YOUTUBE_REFRESH_TOKEN` | `YOUTUBE_STREAM_KEY` を使うとき必須 | 配信枠を作る OAuth の client と refresh token。scope は `https://www.googleapis.com/auth/youtube`                                                                                                         |
+| `TWITCH_STREAM_KEY`                                                     | どちらかの stream key が必須        | Twitch のプライマリストリームキー                                                                                                                                                                         |
+| `VOICE_DESTINATIONS`                                                    | 任意                                | 出力機器 `voice` の音声も載せる配信先 ([一部の配信先にだけ載せる音声](#一部の配信先にだけ載せる音声))。`youtube`・`twitch` を `,` で区切り、空白は入れない。stream key の無い配信先を含むと起動時に止まる |
 
 ログの stream key は `<YOUTUBE_STREAM_KEY>`・`<TWITCH_STREAM_KEY>` に伏せます。
 

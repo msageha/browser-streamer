@@ -29,6 +29,17 @@ if ((${#ingests[@]} == 0)); then
   exit 1
 fi
 
+# ページが出力機器 voice に鳴らす音声も送る配信先の名前
+declare -A voice_destinations=()
+IFS=, read -ra voice_names <<<"${VOICE_DESTINATIONS:-}"
+for name in "${voice_names[@]}"; do
+  if [[ -z $name || -z ${ingests[$name]:-} ]]; then
+    echo "ERROR: VOICE_DESTINATIONS has \"$name\", which is not a destination with a stream key" >&2
+    exit 1
+  fi
+  voice_destinations[$name]=1
+done
+
 # STATUS_URL を見る間隔の秒数と、続けて読めなかったら送出を止める回数。on_air を確かめられないまま送り続けないよう止めるが、
 # 状態を返す側の再起動の間に止めて YouTube のアーカイブを分けないよう、1 分ほどは送り続ける
 readonly status_interval=15 status_failure_limit=4
@@ -196,6 +207,26 @@ until pactl info >/dev/null 2>&1; do
   sleep 0.1
 done
 pactl load-module module-null-sink sink_name=live >/dev/null
+if ((${#voice_destinations[@]} > 0)); then
+  # ページは出力機器を description の名前で見分ける
+  pactl load-module module-null-sink sink_name=voice sink_properties=device.description=voice >/dev/null
+  # live と voice を足した音声。ffmpeg に 2 つを録らせて足すと、録り始めた時刻と、送出が詰まったときの欠け方の差だけ
+  # ずれるので、PipeWire の中で足す
+  pactl load-module module-null-sink sink_name=live-voice >/dev/null
+  # sink の port は、sink を作った後に wireplumber が作るので、できるまで待つ
+  link_deadline=$((SECONDS + 10))
+  for source in live voice; do
+    for channel in FL FR; do
+      until pw-link "$source:monitor_$channel" "live-voice:playback_$channel"; do
+        if ((SECONDS >= link_deadline)); then
+          echo "ERROR: could not link the audio output $source to live-voice" >&2
+          exit 1
+        fi
+        sleep 0.1
+      done
+    done
+  done
+fi
 pactl set-default-sink live
 
 # 起動してすぐに誤りのページ (502 等) を映さないよう、PAGE_URL が応答するまで開かない。
@@ -342,6 +373,10 @@ if [[ -n ${PAGE_READY_SELECTOR:-} ]]; then
     exit 1
   fi
 fi
+# Chromium は、マイクの許可を持つページにだけ、既定でない出力機器を見せて音声を鳴らさせる
+if ((${#voice_destinations[@]} > 0)); then
+  cdp Browser.setPermission "$(jq -nc --arg url "$PAGE_URL" '{permission: {name: "microphone"}, setting: "granted", origin: $url}')" >/dev/null
+fi
 # navigate の応答を待てなくても Chromium は開き続け、開けなければ誤りのページになるので、その後は watch_page に任せる
 cdp Page.navigate "$(jq -nc --arg url "$PAGE_URL" '{url: $url}')" "$page_session" >/dev/null || echo "ERROR: could not open $PAGE_URL" >&2
 watch_page &
@@ -353,10 +388,14 @@ watch_page &
 # 送出をやり直させる (-rw_timeout。送信のバッファが埋まるまでは書き込めるので、終わるのは止まってから数十秒後)。
 # 書き込みが止まっている間は取り込んだ画面が encode されずに溜まり、1 枚が約 8 MB なので、溜める数を 32 枚 (約 1 秒) に
 # 抑え、コンテナのメモリの上限を超えないようにする
-ffmpeg_args=(
+ffmpeg_input_args=(
   -hide_banner -nostats -loglevel warning
   -thread_queue_size 32 -f x11grab -draw_mouse 0 -framerate 30 -video_size 1920x1080 -i "$DISPLAY"
-  -thread_queue_size 512 -f pulse -i live.monitor
+)
+ffmpeg_audio_args=(-thread_queue_size 512 -f pulse -i live.monitor)
+# 足した音声は最大の振幅を超えうるので、超えた分を切り落とさない浮動小数点で録り、alimiter で歪まないように抑える
+ffmpeg_voice_audio_args=(-thread_queue_size 512 -c:a pcm_f32le -f pulse -i live-voice.monitor -af alimiter=level=0)
+ffmpeg_output_args=(
   -vaapi_device /dev/dri/renderD128
   -vf "hwupload,scale_vaapi=format=nv12:out_color_matrix=bt709:out_color_primaries=bt709:out_color_transfer=bt709:out_range=tv"
   -c:v h264_vaapi -profile:v high -rc_mode CBR -b:v 5800k -maxrate 5800k -bufsize 11600k -g 60 -bf 0
@@ -374,7 +413,10 @@ ffmpeg_args=(
 # (GPU や stream key の誤り等) に YouTube の API を 10 秒ごとに呼び、1 日の quota (既定 10,000 units) を使い切らないため。
 # SIGTERM を受けたら ffmpeg に送り、配信先との接続を閉じさせてから終わる
 stream_to() {
-  local name=$1 url=$2 title=$3 status started retry_delay=10
+  local name=$1 url=$2 title=$3 status started retry_delay=10 audio_args=("${ffmpeg_audio_args[@]}")
+  if [[ -n ${voice_destinations[$name]:-} ]]; then
+    audio_args=("${ffmpeg_voice_audio_args[@]}")
+  fi
   trap 'stop_jobs; exit 143' TERM
   while true; do
     status=0
@@ -387,7 +429,7 @@ stream_to() {
       echo "ERROR: could not prepare a YouTube broadcast; retrying in $retry_delay seconds" >&2
     else
       started=$SECONDS
-      ffmpeg "${ffmpeg_args[@]}" "$url" 2> >(redact >&2) &
+      ffmpeg "${ffmpeg_input_args[@]}" "${audio_args[@]}" "${ffmpeg_output_args[@]}" "$url" 2> >(redact >&2) &
       wait $! || status=$?
       if ((SECONDS - started >= 60)); then
         retry_delay=10
