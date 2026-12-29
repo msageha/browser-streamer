@@ -198,9 +198,17 @@ done
 pactl load-module module-null-sink sink_name=live >/dev/null
 pactl set-default-sink live
 
-# 起動してすぐに誤りのページ (502 等) を映さないよう、PAGE_URL が応答するまで開かない。
-# 応答が途中で止まっても待ち続けないよう、1 回の確認に期限を付ける
-until curl -fsS --max-time 10 -o /dev/null "$PAGE_URL"; do
+# PAGE_URL を開けば読み込めるかを、Chromium が開くときと同じ URL・同じリダイレクトの先の応答で確かめる。
+# --cookie '': リダイレクトの途中で配られた cookie を、次の要求に付ける (空文字列は、ファイルを読まない指定)。付けないと、
+# cookie を求める先は 401 等を返すか、リダイレクトを繰り返す。
+# --globoff: URL の [] と {} を、複数の URL の略記として展開させない。
+# --max-time: 応答が途中で止まっても待ち続けない
+page_available() {
+  curl -fsSL --cookie '' --globoff --max-time 10 -o /dev/null "$PAGE_URL"
+}
+
+# 起動してすぐに誤りのページ (502 等) を映さないよう、PAGE_URL が応答するまで開かない
+until page_available; do
   require_running
   echo "ERROR: $PAGE_URL is not available; retrying in 30 seconds" >&2
   sleep 30 &
@@ -258,13 +266,16 @@ readonly page_check='((readySelector) => {
   return "";
 })'
 
+page_navigate_params=$(jq -nc --arg url "$PAGE_URL" '{url: $url}')
+readonly page_navigate_params
+
 # PAGE_URL を開き直す。失敗の応答がキャッシュされていると、開き直してもそれを映すので、先にキャッシュを消す。
 # PAGE_URL が fragment を含み、開いているページと fragment の前まで同じだと、navigate は文書を読み直さない
 # (応答に loaderId が無い) ので、読み直させる
 reopen_page() {
   local result
   cdp Network.clearBrowserCache '{}' "$page_session" >/dev/null || return 1
-  result=$(cdp Page.navigate "$(jq -nc --arg url "$PAGE_URL" '{url: $url}')" "$page_session") || return 1
+  result=$(cdp Page.navigate "$page_navigate_params" "$page_session") || return 1
   if ! jq -e .loaderId <<<"$result" >/dev/null; then
     cdp Page.reload '{}' "$page_session" >/dev/null || return 1
   fi
@@ -291,7 +302,7 @@ watch_page() {
       reason="the page did not respond"
     fi
     [[ -n $reason ]] || continue
-    if curl -fsS --max-time 10 -o /dev/null "$PAGE_URL"; then
+    if page_available; then
       echo "ERROR: the page failed ($reason); reopening $PAGE_URL" >&2
       # 応答しない renderer は、同じ site への navigate を受けても新しい文書を開けないので、先に終わらせる。
       # renderer が終わると Page.crash への応答は返らないので、待たない
@@ -343,7 +354,7 @@ if [[ -n ${PAGE_READY_SELECTOR:-} ]]; then
   fi
 fi
 # navigate の応答を待てなくても Chromium は開き続け、開けなければ誤りのページになるので、その後は watch_page に任せる
-cdp Page.navigate "$(jq -nc --arg url "$PAGE_URL" '{url: $url}')" "$page_session" >/dev/null || echo "ERROR: could not open $PAGE_URL" >&2
+cdp Page.navigate "$page_navigate_params" "$page_session" >/dev/null || echo "ERROR: could not open $PAGE_URL" >&2
 watch_page &
 
 # 映像は YouTube の 1080p30 の下限 (5 Mbps) を超え、音声と合わせて Twitch の上限 (6 Mbps) に収まる CBR にする。
