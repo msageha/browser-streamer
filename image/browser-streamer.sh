@@ -198,10 +198,13 @@ done
 pactl load-module module-null-sink sink_name=live >/dev/null
 pactl set-default-sink live
 
-# PAGE_URL を開けば読み込めるかを確かめる。Chromium はリダイレクトを辿って開くので、辿った先の応答で判断する。
-# 応答が途中で止まっても待ち続けないよう、期限を付ける
+# PAGE_URL を開けば読み込めるかを、Chromium が開くときと同じ URL・同じリダイレクトの先の応答で確かめる。
+# --cookie '': リダイレクトの途中で配られた cookie を、次の要求に付ける (空文字列は、ファイルを読まない指定)。付けないと、
+# cookie を求める先は 401 等を返すか、リダイレクトを繰り返す。
+# --globoff: URL の [] と {} を、複数の URL の略記として展開させない。
+# --max-time: 応答が途中で止まっても待ち続けない
 page_available() {
-  curl -fsSL --max-time 10 -o /dev/null "$PAGE_URL"
+  curl -fsSL --cookie '' --globoff --max-time 10 -o /dev/null "$PAGE_URL"
 }
 
 # 起動してすぐに誤りのページ (502 等) を映さないよう、PAGE_URL が応答するまで開かない
